@@ -81,6 +81,20 @@
   .tag.on { color: #0f1420; background: var(--cc); font-weight: 600; }
   .tagnote { color: var(--muted); font-size: 12px; margin-top: -4px; }
   .li-tags { flex: 0 0 auto; font-size: 15px; }
+  /* multi-place Reels */
+  .num { position: absolute; top: -9px; right: -9px; min-width: 19px; height: 19px; padding: 0 4px; border-radius: 10px;
+    background: #0f1420; color: #fff; border: 2px solid #fff; font: 700 11px/15px -apple-system, "Segoe UI", sans-serif; text-align: center; }
+  .reelhead { font-size: 13px; color: var(--muted); margin-bottom: 2px; }
+  .muted { color: var(--muted); }
+  .numbadge { display: inline-block; min-width: 22px; height: 22px; line-height: 22px; border-radius: 11px; margin-right: 6px;
+    background: var(--accent); color: var(--accent-fg); font-size: 13px; text-align: center; vertical-align: 2px; }
+  .sibs { display: flex; gap: 6px; overflow-x: auto; margin: 4px 0 8px; padding-bottom: 2px; scrollbar-width: none; }
+  .sibs::-webkit-scrollbar { display: none; }
+  .sib { flex: 0 0 auto; max-width: 70vw; border: 0; border-radius: 10px; padding: 7px 10px; font: inherit; font-size: 13px;
+    background: rgba(127,127,127,.16); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sib.on { background: var(--accent); color: var(--accent-fg); }
+  .sib.done:not(.on) { opacity: .55; }
+  .filters.dim { opacity: .45; }
   .home { width: 100%; height: 100%; display: grid; place-items: center; font-size: 15px; border-radius: 50%;
     background: rgba(255,255,255,.92); box-shadow: 0 2px 8px rgba(0,0,0,.45); }
   .home.main { font-size: 20px; background: #ffd166; outline: 3px solid rgba(255,209,102,.45); }
@@ -153,8 +167,8 @@ const HOMES = [
   { id: "safehouse-006", n: "Pegassi Residences", a: "Vice City", x: 511.4, y: 541.1, ch: "第 5 章", sh: "screenshots/gta6-safehouse-006.webp" },
 ];
 // Fly so the point sits in the upper third of the screen, above the bottom card.
-function focusAt(x, y) {
-  const z = Math.max(map.getZoom(), 5);
+function focusAt(x, y, minZ = 5) {
+  const z = Math.max(map.getZoom(), minZ);
   const pt = map.project([-y, x], z).add([0, window.innerHeight * 0.22]);
   map.flyTo(map.unproject(pt, z), z, { duration: .6 });
 }
@@ -163,7 +177,7 @@ function homeIcon(h) {
     html: `<div class="home ${h.main ? "main" : ""}">🏠</div>` });
 }
 function openHome(h) {
-  selected = null;
+  if (focusReel || selected) { focusReel = null; selected = null; redraw(); }
   focusAt(h.x, h.y);
   body.innerHTML = `
     <h2>🏠 ${esc(h.n)}</h2>
@@ -174,10 +188,14 @@ function openHome(h) {
   sheet.classList.add("open"); sheet.scrollTop = 0;
 }
 
-/* ---------- pins ---------- */
-let pins = {};       // id -> pin
-let markers = {};    // id -> L.marker
-let selected = null;
+/* ---------- reels and their places ----------
+   One stored record per Reel (key "pin_<reelId>"):
+   { v:2, i, u, n, s, t, ts, L: [ { id, x, y, ln, lb, a, k:[tags], sh, ap, d } ] }
+   ln = map entry name, lb = what is there (AI label), ap = approximate, d = done. */
+let reels = {};      // reelId -> record
+let markers = {};    // "reelId|index" -> L.marker
+let selected = null; // { r: reelId, j: index }
+let focusReel = null; // while a place is open, only its Reel's places are shown
 let listFilter = "todo";
 
 function decodeAdd(s) {
@@ -198,27 +216,81 @@ const CATS = {
   other: { e: "📦", n: "其他",     c: "#ffd166" },
 };
 const CAT_KEYS = Object.keys(CATS);
-function tagsOf(p) {
-  const k = (Array.isArray(p.k) ? p.k : []).filter(t => CATS[t]);
-  return k.length ? CAT_KEYS.filter(t => k.includes(t)) : ["other"];
+const LETTER = { c: "car", m: "money", g: "gun", s: "story", o: "other" };
+function cleanTags(k) {
+  const t = (Array.isArray(k) ? k : []).filter(x => CATS[x] && x !== "other");
+  return t.length ? CAT_KEYS.filter(x => t.includes(x)) : ["other"];
 }
-// Active filter: a set of category keys; all keys = show everything.
+const tagsOf = loc => cleanTags(loc.k);
+const reelTags = R => cleanTags(R.L.flatMap(tagsOf));
+
 let active = new Set(CAT_KEYS);
 try { const s = JSON.parse(localStorage.getItem("catFilter") || "null"); if (Array.isArray(s) && s.length) active = new Set(s.filter(t => CATS[t])); } catch {}
 if (!active.size) active = new Set(CAT_KEYS);
 const allOn = () => active.size === CAT_KEYS.length;
-const visible = p => tagsOf(p).some(t => active.has(t));
+const passesFilter = loc => tagsOf(loc).some(t => active.has(t));
+// In focus mode every place of the open Reel shows (and nothing else), whatever the filter.
+const visible = (R, loc) => focusReel ? R.i === focusReel : passesFilter(loc);
 
+/* ---------- record shapes ---------- */
+function fromV1(p) { // a single-place record from before multi-place support
+  return { v: 2, i: p.i, u: p.u, n: p.n, s: p.s || "", t: p.t || "", ts: p.ts || Date.now(),
+    L: [{ id: p.ln || p.i, x: p.x, y: p.y, ln: p.ln || "", lb: "", a: p.a || "", k: cleanTags(p.k), sh: p.sh || "",
+          ap: p.m === "approximate", d: !!p.done }] };
+}
+function fromLink(o) { // ?add= payload
+  if (o.v !== 2) return fromV1(o);
+  return { v: 2, i: o.i, u: o.u, n: o.n, s: o.s || "", t: o.t || "", ts: Date.now(),
+    L: (o.L || []).map(a => ({ id: a[0], x: a[1], y: a[2], ln: a[3], lb: a[4], a: a[5],
+      k: cleanTags([...(a[6] || "")].map(ch => LETTER[ch])), sh: a[7] || "", ap: !!a[8], d: false })) };
+}
+function mergeReel(fresh, old) { // re-adding a Reel keeps your done marks and tag edits
+  if (!old) return fresh;
+  fresh.ts = old.ts || fresh.ts;
+  for (const loc of fresh.L) {
+    const o = old.L.find(x => x.id === loc.id);
+    if (o) { loc.d = o.d; loc.k = o.k; }
+  }
+  return fresh;
+}
+async function saveReel(R) { reels[R.i] = R; await store.set("pin_" + R.i, JSON.stringify(R)); redraw(); }
+
+/* ---------- markers ---------- */
+function iconFor(R, j) {
+  const loc = R.L[j], tags = tagsOf(loc), n = tags.length;
+  const bg = n === 1 ? CATS[tags[0]].c
+    : `linear-gradient(90deg, ${tags.map((t, i) => `${CATS[t].c} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(", ")})`;
+  const num = focusReel === R.i && R.L.length > 1 ? `<span class="num">${j + 1}</span>` : "";
+  const sel = selected && selected.r === R.i && selected.j === j;
+  const w = 21 * n + 16;
+  return L.divIcon({ className: "", iconSize: [w, 30], iconAnchor: [w / 2, 38],
+    html: `<div class="pin ${loc.d ? "done" : ""} ${sel ? "sel" : ""}" style="background:${bg}">${tags.map(t => CATS[t].e).join("")}${num}</div>` });
+}
+function redraw() {
+  Object.values(markers).forEach(m => m.remove()); markers = {};
+  for (const R of Object.values(reels)) R.L.forEach((loc, j) => {
+    if (typeof loc.x !== "number" || !visible(R, loc)) return;
+    markers[R.i + "|" + j] = L.marker([-loc.y, loc.x], { icon: iconFor(R, j), zIndexOffset: focusReel ? 500 : 0 })
+      .addTo(map).on("click", () => openPlace(R.i, j));
+  });
+  refreshCount(); renderFilters();
+}
+function refreshCount() {
+  const all = Object.values(reels).flatMap(R => R.L), todo = all.filter(l => !l.d).length;
+  document.getElementById("count").textContent = all.length ? `${todo}/${all.length}` : "";
+}
 function renderFilters() {
-  const all = Object.values(pins);
-  const count = t => all.filter(p => tagsOf(p).includes(t)).length;
-  document.getElementById("filters").innerHTML =
+  const all = Object.values(reels).flatMap(R => R.L);
+  const count = t => all.filter(l => tagsOf(l).includes(t)).length;
+  const el = document.getElementById("filters");
+  el.classList.toggle("dim", !!focusReel);
+  el.innerHTML =
     `<button class="chip all ${allOn() ? "on" : ""}" data-cat="*">全部 ${all.length}</button>` +
     CAT_KEYS.map(t => `<button class="chip ${active.has(t) && !allOn() ? "on" : ""}" style="--cc:${CATS[t].c}" data-cat="${t}">${CATS[t].e} ${CATS[t].n} ${count(t)}</button>`).join("");
-  document.querySelectorAll("#filters [data-cat]").forEach(b => b.onclick = () => setFilter(b.dataset.cat));
+  el.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => setFilter(b.dataset.cat));
 }
-// Tap 全部 = everything. From 全部, tapping a category shows only it; tapping more adds them (multi-select);
-// tapping an active one removes it; removing the last one goes back to 全部.
+// 全部 = everything. From 全部, a category shows only it; more taps add (multi-select);
+// tapping an active one removes it; removing the last goes back to 全部.
 function setFilter(cat) {
   if (cat === "*") active = new Set(CAT_KEYS);
   else if (allOn()) active = new Set([cat]);
@@ -226,93 +298,104 @@ function setFilter(cat) {
   else active.add(cat);
   try { localStorage.setItem("catFilter", JSON.stringify([...active])); } catch {}
   haptic();
-  Object.values(pins).forEach(drawPin);
-  renderFilters();
+  if (focusReel) closeSheet(); else redraw();
   if (sheet.classList.contains("open") && !selected) openList();
 }
 
-function iconFor(p) {
-  const tags = tagsOf(p), n = tags.length;
-  // Fuse the tags: one emoji each, background split into equal colour bands.
-  const bg = n === 1 ? CATS[tags[0]].c
-    : `linear-gradient(90deg, ${tags.map((t, i) => `${CATS[t].c} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(", ")})`;
-  const w = 21 * n + 16;
-  return L.divIcon({ className: "", iconSize: [w, 30], iconAnchor: [w / 2, 38],
-    html: `<div class="pin ${p.done ? "done" : ""} ${selected === p.i ? "sel" : ""}" style="background:${bg}">${tags.map(t => CATS[t].e).join("")}</div>` });
-}
-function drawPin(p) {
-  if (markers[p.i]) { markers[p.i].remove(); delete markers[p.i]; }
-  if (typeof p.x !== "number" || !visible(p)) return;
-  markers[p.i] = L.marker([-p.y, p.x], { icon: iconFor(p) }).addTo(map).on("click", () => openPin(p.i));
-}
-function refreshCount() {
-  const all = Object.values(pins), todo = all.filter(p => !p.done).length;
-  document.getElementById("count").textContent = all.length ? `${todo}/${all.length}` : "";
-}
-
-async function savePin(p) { pins[p.i] = p; await store.set("pin_" + p.i, JSON.stringify(p)); drawPin(p); refreshCount(); renderFilters(); }
-
+/* ---------- sheet ---------- */
 const sheet = document.getElementById("sheet"), body = document.getElementById("sheetBody");
-function closeSheet() { sheet.classList.remove("open"); const prev = selected; selected = null; if (prev && pins[prev]) drawPin(pins[prev]); }
+function closeSheet() {
+  sheet.classList.remove("open");
+  const had = focusReel || selected; selected = null; focusReel = null;
+  if (had) redraw();
+}
 map.on("click", closeSheet);
 
-function openPin(id, fly = true) {
-  const p = pins[id]; if (!p) return;
-  const prev = selected; selected = id;
-  if (prev && pins[prev]) drawPin(pins[prev]);
-  drawPin(p);
-  if (fly && typeof p.x === "number") focusAt(p.x, p.y);
-  const conf = { high: "高", medium: "中", low: "低" }[p.c] || "";
+// Fit all places of a Reel into the part of the screen above the bottom card.
+function fitReel(R) {
+  const pts = R.L.filter(l => typeof l.x === "number").map(l => [-l.y, l.x]);
+  if (pts.length < 2) { if (pts.length) focusAt(R.L[0].x, R.L[0].y); return; }
+  map.flyToBounds(pts, { paddingTopLeft: [40, 110], paddingBottomRight: [40, window.innerHeight * 0.55], maxZoom: 5, duration: .6 });
+}
+
+function openPlace(rid, j, how = "fit") {
+  const R = reels[rid]; if (!R) return;
+  const loc = R.L[j];
+  const entering = focusReel !== rid;
+  focusReel = rid; selected = { r: rid, j };
+  redraw();
+  // "pan" (jumping between places of one Reel) stays zoomed out enough to keep the others in sight.
+  if (how === "fit" && entering) fitReel(R); else if (how !== "none") focusAt(loc.x, loc.y, how === "pan" ? 3 : 5);
+
+  const multi = R.L.length > 1;
+  const doneN = R.L.filter(l => l.d).length;
   body.innerHTML = `
-    <h2>${esc(p.n || "未命名")}${conf ? `<span class="badge b-${esc(p.c)}">信心 ${conf}</span>` : ""}</h2>
-    <div class="meta">${esc(p.ln || "")}${p.a ? " · " + esc(p.a) : ""}${p.m === "approximate" ? " · 大約位置" : ""}</div>
-    <div class="tagrow">${CAT_KEYS.map(t => `<button class="tag ${tagsOf(p).includes(t) ? "on" : ""}" style="--cc:${CATS[t].c}" data-tag="${t}">${CATS[t].e} ${CATS[t].n}</button>`).join("")}</div>
-    <div class="tagnote">分類不對？點一下就能改</div>
-    ${p.s ? `<div style="margin-top:8px">${esc(p.s)}</div>` : ""}
-    ${p.t ? `<div class="tips">⚠️ ${esc(p.t)}</div>` : ""}
-    ${p.sh ? `<img class="shot" loading="lazy" src="${BASE}/${esc(p.sh)}" alt="">` : ""}
+    <div class="reelhead">${esc(R.n || "未命名")}${multi ? ` <span class="muted">· ${R.L.length} 個地點 · 完成 ${doneN}</span>` : ""}</div>
+    <h2>${multi ? `<span class="numbadge">${j + 1}</span>` : ""}${esc(loc.lb || loc.ln || "地點")}</h2>
+    <div class="meta">${esc(loc.ln || "")}${loc.a ? " · " + esc(loc.a) : ""}${loc.ap ? " · 大約位置" : ""}</div>
+    ${multi ? `<div class="sibs">${R.L.map((l, k) => `<button class="sib ${k === j ? "on" : ""} ${l.d ? "done" : ""}" data-j="${k}">
+        <b>${k + 1}</b> ${tagsOf(l).map(t => CATS[t].e).join("")} ${esc(l.lb || l.ln)}${l.d ? " ✓" : ""}</button>`).join("")}</div>` : ""}
+    <div class="tagrow">${CAT_KEYS.map(t => `<button class="tag ${tagsOf(loc).includes(t) ? "on" : ""}" style="--cc:${CATS[t].c}" data-tag="${t}">${CATS[t].e} ${CATS[t].n}</button>`).join("")}</div>
+    <div class="tagnote">分類不對？點一下就能改${multi ? "（只改這個地點）" : ""}</div>
+    ${R.s ? `<div style="margin-top:8px">${esc(R.s)}</div>` : ""}
+    ${R.t ? `<div class="tips">⚠️ ${esc(R.t)}</div>` : ""}
+    ${loc.sh ? `<img class="shot" loading="lazy" src="${BASE}/${esc(loc.sh)}" alt="">` : ""}
     <div class="row">
-      <button class="btn primary" id="bDone">${p.done ? "↩️ 改回未完成" : "✅ 標記完成"}</button>
+      <button class="btn primary" id="bDone">${loc.d ? "↩️ 改回未完成" : "✅ 標記完成"}</button>
       <button class="btn" id="bReel">▶️ 看 Reels</button>
       <button class="btn danger" id="bDel">🗑</button>
     </div>`;
-  document.getElementById("bDone").onclick = async () => { p.done = !p.done; haptic(); await savePin(p); openPin(id, false); toast(p.done ? "已完成 ✅" : "改回未完成"); };
+
+  body.querySelectorAll("[data-j]").forEach(b => b.onclick = () => { haptic(); openPlace(rid, +b.dataset.j, "pan"); });
   body.querySelectorAll("[data-tag]").forEach(b => b.onclick = async () => {
     const t = b.dataset.tag;
-    let k = tagsOf(p).filter(x => x !== "other");
-    if (t === "other") k = [];
-    else k = k.includes(t) ? k.filter(x => x !== t) : [...k, t];
-    p.k = k.length ? CAT_KEYS.filter(x => k.includes(x)) : ["other"];
-    haptic(); await savePin(p);
-    if (!visible(p)) toast("已改分類（目前的篩選下看不到它）");
-    openPin(id, false);
+    let k = tagsOf(loc).filter(x => x !== "other");
+    k = t === "other" ? [] : (k.includes(t) ? k.filter(x => x !== t) : [...k, t]);
+    loc.k = cleanTags(k);
+    haptic(); await saveReel(R); openPlace(rid, j, "none");
   });
-  document.getElementById("bReel").onclick = () => { if (tg) tg.openLink(p.u); else window.open(p.u, "_blank"); };
+  document.getElementById("bDone").onclick = async () => {
+    loc.d = !loc.d; haptic(); await saveReel(R);
+    toast(loc.d ? "已完成 ✅" : "改回未完成");
+    // Jump on to the next unfinished place of this Reel, if any.
+    const next = loc.d ? R.L.findIndex((l, k) => !l.d && k !== j) : -1;
+    if (next >= 0) openPlace(rid, next, "pan"); else openPlace(rid, j, "none");
+  };
+  document.getElementById("bReel").onclick = () => { if (tg) tg.openLink(R.u); else window.open(R.u, "_blank"); };
   document.getElementById("bDel").onclick = () => {
-    const go = async () => { await store.del("pin_" + id); markers[id] && markers[id].remove(); delete pins[id]; delete markers[id]; closeSheet(); refreshCount(); toast("已刪除"); };
-    if (tg && tg.showConfirm) tg.showConfirm("刪除這個地點？", ok => ok && go()); else if (confirm("刪除這個地點？")) go();
+    const q = multi ? `刪除這支 Reels 的 ${R.L.length} 個地點？` : "刪除這個地點？";
+    const go = async () => { await store.del("pin_" + rid); delete reels[rid]; closeSheet(); redraw(); toast("已刪除"); };
+    if (tg && tg.showConfirm) tg.showConfirm(q, ok => ok && go()); else if (confirm(q)) go();
   };
   sheet.classList.add("open"); sheet.scrollTop = 0;
 }
 
 function openList() {
-  const all = Object.values(pins).filter(visible).sort((a, b) => (b.ts || 0) - (a.ts || 0));
-  const shown = all.filter(p => listFilter === "all" || (listFilter === "todo" ? !p.done : p.done));
+  if (focusReel) { focusReel = null; selected = null; redraw(); }
+  const all = Object.values(reels).filter(R => R.L.some(passesFilter)).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const isDone = R => R.L.every(l => l.d);
+  const shown = all.filter(R => listFilter === "all" || (listFilter === "todo" ? !isDone(R) : isDone(R)));
   body.innerHTML = `
     <div class="tabs">
-      <button class="chip ${listFilter === "todo" ? "on" : ""}" data-f="todo">未完成 ${all.filter(p => !p.done).length}</button>
-      <button class="chip ${listFilter === "done" ? "on" : ""}" data-f="done">已完成 ${all.filter(p => p.done).length}</button>
+      <button class="chip ${listFilter === "todo" ? "on" : ""}" data-f="todo">未完成 ${all.filter(R => !isDone(R)).length}</button>
+      <button class="chip ${listFilter === "done" ? "on" : ""}" data-f="done">已完成 ${all.filter(isDone).length}</button>
       <button class="chip ${listFilter === "all" ? "on" : ""}" data-f="all">全部 ${all.length}</button>
     </div>
-    ${shown.length ? shown.map(p => `
-      <div class="list-item" data-id="${esc(p.i)}">
-        <span class="dot ${p.done ? "done" : ""}"></span>
-        <div class="li-text"><div class="li-title">${esc(p.n)}</div><div class="li-sub">${esc(p.ln || "")}${p.a ? " · " + esc(p.a) : ""}</div></div>
-        <span class="li-tags">${tagsOf(p).map(t => CATS[t].e).join("")}</span>
+    ${shown.length ? shown.map(R => {
+      const d = R.L.filter(l => l.d).length;
+      const sub = R.L.length > 1 ? `${R.L.length} 個地點 · 完成 ${d}` : `${esc(R.L[0].ln || "")}${R.L[0].a ? " · " + esc(R.L[0].a) : ""}`;
+      return `<div class="list-item" data-id="${esc(R.i)}">
+        <span class="dot ${isDone(R) ? "done" : ""}"></span>
+        <div class="li-text"><div class="li-title">${esc(R.n)}</div><div class="li-sub">${sub}</div></div>
+        <span class="li-tags">${reelTags(R).map(t => CATS[t].e).join("")}</span>
         <span>›</span>
-      </div>`).join("") : `<div class="empty">${Object.keys(pins).length ? (all.length ? "這裡沒有項目" : "目前的分類篩選下沒有地點") : "還沒有地點。把 IG Reels 轉傳給 bot 就會出現在這裡。"}</div>`}`;
+      </div>`; }).join("")
+      : `<div class="empty">${Object.keys(reels).length ? (all.length ? "這裡沒有項目" : "目前的分類篩選下沒有地點") : "還沒有地點。把 IG Reels 轉傳給 bot 就會出現在這裡。"}</div>`}`;
   body.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { listFilter = b.dataset.f; openList(); });
-  body.querySelectorAll(".list-item").forEach(el => el.onclick = () => openPin(el.dataset.id));
+  body.querySelectorAll(".list-item").forEach(el => el.onclick = () => {
+    const R = reels[el.dataset.id]; const j = Math.max(0, R.L.findIndex(l => !l.d));
+    openPlace(R.i, j);
+  });
   sheet.classList.add("open"); sheet.scrollTop = 0;
 }
 document.getElementById("btnList").onclick = () => sheet.classList.contains("open") && !selected ? closeSheet() : openList();
@@ -324,29 +407,35 @@ document.getElementById("btnHome").onclick = () => openHome(HOMES[0]);
 (async () => {
   const keys = (await store.keys()).filter(k => k.startsWith("pin_"));
   const vals = await store.getMany(keys);
-  for (const k of keys) { try { const p = JSON.parse(vals[k]); if (p && p.i) { pins[p.i] = p; drawPin(p); } } catch {} }
+  const upgrades = [];
+  for (const k of keys) {
+    try {
+      const p = JSON.parse(vals[k]); if (!p || !p.i) continue;
+      const R = p.v === 2 ? p : fromV1(p);
+      reels[R.i] = R;
+      if (p.v !== 2) upgrades.push(R);
+    } catch {}
+  }
+  for (const R of upgrades) await store.set("pin_" + R.i, JSON.stringify(R)); // one-time upgrade of old records
 
   const q = new URLSearchParams(location.search);
   let focus = q.get("focus");
   const add = q.get("add");
   if (add) {
     try {
-      const p = decodeAdd(add);
-      const old = pins[p.i];
-      p.done = old ? !!old.done : false;
-      p.ts = old?.ts || Date.now();
-      await savePin(p);
-      focus = p.i;
-      if (!old) toast("已加入地圖 📍");
+      const fresh = fromLink(decodeAdd(add));
+      const old = reels[fresh.i];
+      await saveReel(mergeReel(fresh, old));
+      focus = fresh.i;
+      if (!old) toast(fresh.L.length > 1 ? `已加入 ${fresh.L.length} 個地點 📍` : "已加入地圖 📍");
     } catch (e) { toast("連結資料讀不到"); }
   }
-  refreshCount();
-  renderFilters();
-  // A pin just added from the bot should be visible even if the filter would hide it.
-  if (focus && pins[focus] && !visible(pins[focus])) setFilter("*");
-  if (focus && pins[focus]) openPin(focus);
-  else if (Object.keys(pins).length) {
-    const pts = Object.values(pins).filter(p => typeof p.x === "number").map(p => [-p.y, p.x]);
+  redraw();
+  if (focus && reels[focus]) {
+    const R = reels[focus];
+    openPlace(focus, Math.max(0, R.L.findIndex(l => !l.d)));
+  } else {
+    const pts = Object.values(reels).flatMap(R => R.L).filter(l => typeof l.x === "number").map(l => [-l.y, l.x]);
     if (pts.length) map.fitBounds(pts, { padding: [60, 60], maxZoom: 5 });
   }
 })();
