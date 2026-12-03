@@ -61,16 +61,32 @@
   .tabs .chip { background: rgba(127,127,127,.18); color: var(--fg); box-shadow: none; }
   .tabs .chip.on { background: var(--accent); color: var(--accent-fg); }
 
-  .pin { width: 26px; height: 26px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
-    background: var(--todo); border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
-  .pin.done { background: var(--done); }
-  .pin.sel { outline: 4px solid rgba(255,79,139,.45); }
+  /* category pin: one emoji per tag, background split into each tag's colour */
+  .pin { position: relative; width: 100%; height: 30px; padding: 0 4px; display: flex; align-items: center; justify-content: center; gap: 1px; white-space: nowrap;
+    border-radius: 15px; border: 2.5px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.55); font-size: 15px; line-height: 1; }
+  .pin::after { content: ""; position: absolute; left: 50%; bottom: -8px; transform: translateX(-50%);
+    border: 6px solid transparent; border-top: 7px solid #fff; border-bottom: 0; }
+  .pin.done { filter: grayscale(1); opacity: .55; }
+  .pin.sel { outline: 4px solid rgba(255,255,255,.55); outline-offset: 1px; }
+
+  .filters { position: fixed; top: calc(54px + env(safe-area-inset-top)); left: 0; right: 0; z-index: 1000;
+    display: flex; gap: 6px; padding: 0 12px 6px; overflow-x: auto; scrollbar-width: none; }
+  .filters::-webkit-scrollbar { display: none; }
+  .filters .chip { flex: 0 0 auto; padding: 6px 11px; font-size: 13px; opacity: .62; }
+  .filters .chip.on { opacity: 1; background: rgba(15,20,32,.92); box-shadow: inset 0 0 0 2px var(--cc, #fff), 0 2px 10px rgba(0,0,0,.35); }
+  .filters .chip.all.on { background: var(--accent); color: var(--accent-fg); box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+  .tagrow { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 8px; }
+  .tag { border: 0; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px;
+    background: rgba(127,127,127,.16); color: var(--muted); }
+  .tag.on { color: #0f1420; background: var(--cc); font-weight: 600; }
+  .tagnote { color: var(--muted); font-size: 12px; margin-top: -4px; }
+  .li-tags { flex: 0 0 auto; font-size: 15px; }
   .home { width: 100%; height: 100%; display: grid; place-items: center; font-size: 15px; border-radius: 50%;
     background: rgba(255,255,255,.92); box-shadow: 0 2px 8px rgba(0,0,0,.45); }
   .home.main { font-size: 20px; background: #ffd166; outline: 3px solid rgba(255,209,102,.45); }
   .credit { position: fixed; right: 6px; bottom: 4px; z-index: 999; font-size: 10px; color: #c9d1de; opacity: .8; }
   .credit a { color: inherit; }
-  .toast { position: fixed; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 1002;
+  .toast { position: fixed; left: 50%; top: calc(104px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 1002;
     background: rgba(15,20,32,.92); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 14px; display: none; }
 </style>
 </head>
@@ -83,6 +99,7 @@
   <span class="spacer"></span>
   <button class="chip" id="btnTiles">🌙 夜間</button>
 </div>
+<div class="filters" id="filters"></div>
 
 <div class="sheet" id="sheet"><div class="grab"></div><div id="sheetBody"></div></div>
 <div class="toast" id="toast"></div>
@@ -172,13 +189,60 @@ function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2200); }
 function haptic() { try { tg && tg.HapticFeedback.impactOccurred("light"); } catch {} }
 
+/* ---------- categories ---------- */
+const CATS = {
+  car:   { e: "🚗", n: "車子",     c: "#4cc9f0" },
+  money: { e: "💰", n: "錢",       c: "#7ae582" },
+  gun:   { e: "🔫", n: "槍",       c: "#ff6b6b" },
+  story: { e: "👽", n: "特殊劇情", c: "#c77dff" },
+  other: { e: "📦", n: "其他",     c: "#ffd166" },
+};
+const CAT_KEYS = Object.keys(CATS);
+function tagsOf(p) {
+  const k = (Array.isArray(p.k) ? p.k : []).filter(t => CATS[t]);
+  return k.length ? CAT_KEYS.filter(t => k.includes(t)) : ["other"];
+}
+// Active filter: a set of category keys; all keys = show everything.
+let active = new Set(CAT_KEYS);
+try { const s = JSON.parse(localStorage.getItem("catFilter") || "null"); if (Array.isArray(s) && s.length) active = new Set(s.filter(t => CATS[t])); } catch {}
+if (!active.size) active = new Set(CAT_KEYS);
+const allOn = () => active.size === CAT_KEYS.length;
+const visible = p => tagsOf(p).some(t => active.has(t));
+
+function renderFilters() {
+  const all = Object.values(pins);
+  const count = t => all.filter(p => tagsOf(p).includes(t)).length;
+  document.getElementById("filters").innerHTML =
+    `<button class="chip all ${allOn() ? "on" : ""}" data-cat="*">全部 ${all.length}</button>` +
+    CAT_KEYS.map(t => `<button class="chip ${active.has(t) && !allOn() ? "on" : ""}" style="--cc:${CATS[t].c}" data-cat="${t}">${CATS[t].e} ${CATS[t].n} ${count(t)}</button>`).join("");
+  document.querySelectorAll("#filters [data-cat]").forEach(b => b.onclick = () => setFilter(b.dataset.cat));
+}
+// Tap 全部 = everything. From 全部, tapping a category shows only it; tapping more adds them (multi-select);
+// tapping an active one removes it; removing the last one goes back to 全部.
+function setFilter(cat) {
+  if (cat === "*") active = new Set(CAT_KEYS);
+  else if (allOn()) active = new Set([cat]);
+  else if (active.has(cat)) { active.delete(cat); if (!active.size) active = new Set(CAT_KEYS); }
+  else active.add(cat);
+  try { localStorage.setItem("catFilter", JSON.stringify([...active])); } catch {}
+  haptic();
+  Object.values(pins).forEach(drawPin);
+  renderFilters();
+  if (sheet.classList.contains("open") && !selected) openList();
+}
+
 function iconFor(p) {
-  return L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 26],
-    html: `<div class="pin ${p.done ? "done" : ""} ${selected === p.i ? "sel" : ""}"></div>` });
+  const tags = tagsOf(p), n = tags.length;
+  // Fuse the tags: one emoji each, background split into equal colour bands.
+  const bg = n === 1 ? CATS[tags[0]].c
+    : `linear-gradient(90deg, ${tags.map((t, i) => `${CATS[t].c} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(", ")})`;
+  const w = 21 * n + 16;
+  return L.divIcon({ className: "", iconSize: [w, 30], iconAnchor: [w / 2, 38],
+    html: `<div class="pin ${p.done ? "done" : ""} ${selected === p.i ? "sel" : ""}" style="background:${bg}">${tags.map(t => CATS[t].e).join("")}</div>` });
 }
 function drawPin(p) {
-  if (markers[p.i]) markers[p.i].remove();
-  if (typeof p.x !== "number") return;
+  if (markers[p.i]) { markers[p.i].remove(); delete markers[p.i]; }
+  if (typeof p.x !== "number" || !visible(p)) return;
   markers[p.i] = L.marker([-p.y, p.x], { icon: iconFor(p) }).addTo(map).on("click", () => openPin(p.i));
 }
 function refreshCount() {
@@ -186,7 +250,7 @@ function refreshCount() {
   document.getElementById("count").textContent = all.length ? `${todo}/${all.length}` : "";
 }
 
-async function savePin(p) { pins[p.i] = p; await store.set("pin_" + p.i, JSON.stringify(p)); drawPin(p); refreshCount(); }
+async function savePin(p) { pins[p.i] = p; await store.set("pin_" + p.i, JSON.stringify(p)); drawPin(p); refreshCount(); renderFilters(); }
 
 const sheet = document.getElementById("sheet"), body = document.getElementById("sheetBody");
 function closeSheet() { sheet.classList.remove("open"); const prev = selected; selected = null; if (prev && pins[prev]) drawPin(pins[prev]); }
@@ -202,7 +266,9 @@ function openPin(id, fly = true) {
   body.innerHTML = `
     <h2>${esc(p.n || "未命名")}${conf ? `<span class="badge b-${esc(p.c)}">信心 ${conf}</span>` : ""}</h2>
     <div class="meta">${esc(p.ln || "")}${p.a ? " · " + esc(p.a) : ""}${p.m === "approximate" ? " · 大約位置" : ""}</div>
-    ${p.s ? `<div>${esc(p.s)}</div>` : ""}
+    <div class="tagrow">${CAT_KEYS.map(t => `<button class="tag ${tagsOf(p).includes(t) ? "on" : ""}" style="--cc:${CATS[t].c}" data-tag="${t}">${CATS[t].e} ${CATS[t].n}</button>`).join("")}</div>
+    <div class="tagnote">分類不對？點一下就能改</div>
+    ${p.s ? `<div style="margin-top:8px">${esc(p.s)}</div>` : ""}
     ${p.t ? `<div class="tips">⚠️ ${esc(p.t)}</div>` : ""}
     ${p.sh ? `<img class="shot" loading="lazy" src="${BASE}/${esc(p.sh)}" alt="">` : ""}
     <div class="row">
@@ -211,6 +277,16 @@ function openPin(id, fly = true) {
       <button class="btn danger" id="bDel">🗑</button>
     </div>`;
   document.getElementById("bDone").onclick = async () => { p.done = !p.done; haptic(); await savePin(p); openPin(id, false); toast(p.done ? "已完成 ✅" : "改回未完成"); };
+  body.querySelectorAll("[data-tag]").forEach(b => b.onclick = async () => {
+    const t = b.dataset.tag;
+    let k = tagsOf(p).filter(x => x !== "other");
+    if (t === "other") k = [];
+    else k = k.includes(t) ? k.filter(x => x !== t) : [...k, t];
+    p.k = k.length ? CAT_KEYS.filter(x => k.includes(x)) : ["other"];
+    haptic(); await savePin(p);
+    if (!visible(p)) toast("已改分類（目前的篩選下看不到它）");
+    openPin(id, false);
+  });
   document.getElementById("bReel").onclick = () => { if (tg) tg.openLink(p.u); else window.open(p.u, "_blank"); };
   document.getElementById("bDel").onclick = () => {
     const go = async () => { await store.del("pin_" + id); markers[id] && markers[id].remove(); delete pins[id]; delete markers[id]; closeSheet(); refreshCount(); toast("已刪除"); };
@@ -220,7 +296,7 @@ function openPin(id, fly = true) {
 }
 
 function openList() {
-  const all = Object.values(pins).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const all = Object.values(pins).filter(visible).sort((a, b) => (b.ts || 0) - (a.ts || 0));
   const shown = all.filter(p => listFilter === "all" || (listFilter === "todo" ? !p.done : p.done));
   body.innerHTML = `
     <div class="tabs">
@@ -232,8 +308,9 @@ function openList() {
       <div class="list-item" data-id="${esc(p.i)}">
         <span class="dot ${p.done ? "done" : ""}"></span>
         <div class="li-text"><div class="li-title">${esc(p.n)}</div><div class="li-sub">${esc(p.ln || "")}${p.a ? " · " + esc(p.a) : ""}</div></div>
+        <span class="li-tags">${tagsOf(p).map(t => CATS[t].e).join("")}</span>
         <span>›</span>
-      </div>`).join("") : `<div class="empty">${all.length ? "這裡沒有項目" : "還沒有地點。把 IG Reels 轉傳給 bot 就會出現在這裡。"}</div>`}`;
+      </div>`).join("") : `<div class="empty">${Object.keys(pins).length ? (all.length ? "這裡沒有項目" : "目前的分類篩選下沒有地點") : "還沒有地點。把 IG Reels 轉傳給 bot 就會出現在這裡。"}</div>`}`;
   body.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { listFilter = b.dataset.f; openList(); });
   body.querySelectorAll(".list-item").forEach(el => el.onclick = () => openPin(el.dataset.id));
   sheet.classList.add("open"); sheet.scrollTop = 0;
@@ -264,6 +341,9 @@ document.getElementById("btnHome").onclick = () => openHome(HOMES[0]);
     } catch (e) { toast("連結資料讀不到"); }
   }
   refreshCount();
+  renderFilters();
+  // A pin just added from the bot should be visible even if the filter would hide it.
+  if (focus && pins[focus] && !visible(pins[focus])) setFilter("*");
   if (focus && pins[focus]) openPin(focus);
   else if (Object.keys(pins).length) {
     const pts = Object.values(pins).filter(p => typeof p.x === "number").map(p => [-p.y, p.x]);
