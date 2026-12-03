@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Leonida Reels Map</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0f1420);
+    --fg: var(--tg-theme-text-color, #eef2f8);
+    --muted: var(--tg-theme-hint-color, #8b95a7);
+    --card: var(--tg-theme-secondary-bg-color, #1a2131);
+    --accent: var(--tg-theme-button-color, #ff4f8b);
+    --accent-fg: var(--tg-theme-button-text-color, #fff);
+    --todo: #ff4f8b;
+    --done: #6b7486;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif; }
+  #map { position: fixed; inset: 0; background: #0b1a2e; }
+  .leaflet-container { background: #0b1a2e; }
+
+  .topbar { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; display: flex; gap: 8px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px; pointer-events: none; }
+  .chip { pointer-events: auto; border: 0; border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14px;
+    background: rgba(15,20,32,.86); color: #eef2f8; backdrop-filter: blur(6px); box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+  .chip.on { background: var(--accent); color: var(--accent-fg); }
+  .spacer { flex: 1; }
+
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1001; background: var(--card); color: var(--fg);
+    border-radius: 18px 18px 0 0; box-shadow: 0 -6px 24px rgba(0,0,0,.4);
+    padding: 10px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 62vh; overflow-y: auto;
+    transform: translateY(105%); transition: transform .22s ease; }
+  .sheet.open { transform: none; }
+  .grab { width: 38px; height: 4px; border-radius: 2px; background: var(--muted); opacity: .5; margin: 0 auto 10px; }
+  .sheet h2 { margin: 0 0 4px; font-size: 18px; }
+  .meta { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  .tips { background: rgba(255,200,0,.12); border-left: 3px solid #ffc800; padding: 6px 10px; border-radius: 6px; margin: 8px 0; font-size: 14px; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: 2px; }
+  .b-high { background: #1f7a4d; color: #fff; } .b-medium { background: #a6781a; color: #fff; } .b-low { background: #8a2d3b; color: #fff; }
+  .shot { width: 100%; border-radius: 10px; margin: 8px 0; display: block; }
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .btn { flex: 1; min-width: 120px; border: 0; border-radius: 12px; padding: 12px; font: inherit; font-weight: 600;
+    background: rgba(127,127,127,.18); color: var(--fg); }
+  .btn.primary { background: var(--accent); color: var(--accent-fg); }
+  .btn.danger { flex: 0 0 auto; min-width: 0; color: #ff6b6b; }
+
+  .list-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid rgba(127,127,127,.18); }
+  .list-item:last-child { border-bottom: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 12px; background: var(--todo); }
+  .dot.done { background: var(--done); }
+  .li-text { flex: 1; min-width: 0; }
+  .li-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .li-sub { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { color: var(--muted); text-align: center; padding: 20px 0; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 6px; }
+  .tabs .chip { background: rgba(127,127,127,.18); color: var(--fg); box-shadow: none; }
+  .tabs .chip.on { background: var(--accent); color: var(--accent-fg); }
+
+  .pin { width: 26px; height: 26px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+    background: var(--todo); border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .pin.done { background: var(--done); }
+  .pin.sel { outline: 4px solid rgba(255,79,139,.45); }
+  .credit { position: fixed; right: 6px; bottom: 4px; z-index: 999; font-size: 10px; color: #c9d1de; opacity: .8; }
+  .credit a { color: inherit; }
+  .toast { position: fixed; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 1002;
+    background: rgba(15,20,32,.92); color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 14px; display: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="topbar">
+  <button class="chip" id="btnList">📍 清單 <span id="count"></span></button>
+  <span class="spacer"></span>
+  <button class="chip" id="btnTiles">🌙 夜間</button>
+</div>
+
+<div class="sheet" id="sheet"><div class="grab"></div><div id="sheetBody"></div></div>
+<div class="toast" id="toast"></div>
+<div class="credit">Map: <a href="https://github.com/fbritoferreira/gta6" target="_blank">Open GTA 6 Map</a> (CC BY 4.0)</div>
+
+<script>
+const BASE = "https://fbritoferreira.github.io/gta6";
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+/* ---------- storage: Telegram CloudStorage (synced across your devices), else localStorage ---------- */
+const useCloud = !!(tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast("6.9") && tg.initData);
+const store = {
+  keys() {
+    if (useCloud) return new Promise(r => tg.CloudStorage.getKeys((e, k) => r(e ? [] : k)));
+    try { return Promise.resolve(Object.keys(localStorage).filter(k => k.startsWith("pin_"))); } catch { return Promise.resolve([]); }
+  },
+  getMany(keys) {
+    if (!keys.length) return Promise.resolve({});
+    if (useCloud) return new Promise(r => tg.CloudStorage.getItems(keys, (e, v) => r(e ? {} : v)));
+    const out = {}; try { keys.forEach(k => out[k] = localStorage.getItem(k)); } catch {} return Promise.resolve(out);
+  },
+  set(k, v) {
+    if (useCloud) return new Promise(r => tg.CloudStorage.setItem(k, v, () => r()));
+    try { localStorage.setItem(k, v); } catch {} return Promise.resolve();
+  },
+  del(k) {
+    if (useCloud) return new Promise(r => tg.CloudStorage.removeItem(k, () => r()));
+    try { localStorage.removeItem(k); } catch {} return Promise.resolve();
+  }
+};
+
+/* ---------- map ---------- */
+const map = L.map("map", { crs: L.CRS.Simple, minZoom: 0, maxZoom: 7, zoomControl: false, attributionControl: false });
+let tileMode = "night";
+let tiles = L.tileLayer(`${BASE}/tiles/night/{z}/{z},{y},{x}.webp`, { tileSize: 256, maxNativeZoom: 5, noWrap: true }).addTo(map);
+map.fitBounds([[-1024, 0], [0, 1024]]);
+
+document.getElementById("btnTiles").onclick = () => {
+  tileMode = tileMode === "night" ? "day" : "night";
+  tiles.setUrl(`${BASE}/tiles/${tileMode}/{z}/{z},{y},{x}.webp`);
+  document.getElementById("btnTiles").textContent = tileMode === "night" ? "🌙 夜間" : "☀️ 日間";
+};
+
+/* ---------- pins ---------- */
+let pins = {};       // id -> pin
+let markers = {};    // id -> L.marker
+let selected = null;
+let listFilter = "todo";
+
+function decodeAdd(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
+  const bytes = Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2200); }
+function haptic() { try { tg && tg.HapticFeedback.impactOccurred("light"); } catch {} }
+
+function iconFor(p) {
+  return L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 26],
+    html: `<div class="pin ${p.done ? "done" : ""} ${selected === p.i ? "sel" : ""}"></div>` });
+}
+function drawPin(p) {
+  if (markers[p.i]) markers[p.i].remove();
+  if (typeof p.x !== "number") return;
+  markers[p.i] = L.marker([-p.y, p.x], { icon: iconFor(p) }).addTo(map).on("click", () => openPin(p.i));
+}
+function refreshCount() {
+  const all = Object.values(pins), todo = all.filter(p => !p.done).length;
+  document.getElementById("count").textContent = all.length ? `${todo}/${all.length}` : "";
+}
+
+async function savePin(p) { pins[p.i] = p; await store.set("pin_" + p.i, JSON.stringify(p)); drawPin(p); refreshCount(); }
+
+const sheet = document.getElementById("sheet"), body = document.getElementById("sheetBody");
+function closeSheet() { sheet.classList.remove("open"); const prev = selected; selected = null; if (prev && pins[prev]) drawPin(pins[prev]); }
+map.on("click", closeSheet);
+
+function openPin(id, fly = true) {
+  const p = pins[id]; if (!p) return;
+  const prev = selected; selected = id;
+  if (prev && pins[prev]) drawPin(pins[prev]);
+  drawPin(p);
+  if (fly && typeof p.x === "number") map.flyTo([-p.y + 6, p.x], Math.max(map.getZoom(), 5), { duration: .6 });
+  const conf = { high: "高", medium: "中", low: "低" }[p.c] || "";
+  body.innerHTML = `
+    <h2>${esc(p.n || "未命名")}${conf ? `<span class="badge b-${esc(p.c)}">信心 ${conf}</span>` : ""}</h2>
+    <div class="meta">${esc(p.ln || "")}${p.a ? " · " + esc(p.a) : ""}${p.m === "approximate" ? " · 大約位置" : ""}</div>
+    ${p.s ? `<div>${esc(p.s)}</div>` : ""}
+    ${p.t ? `<div class="tips">⚠️ ${esc(p.t)}</div>` : ""}
+    ${p.sh ? `<img class="shot" loading="lazy" src="${BASE}/${esc(p.sh)}" alt="">` : ""}
+    <div class="row">
+      <button class="btn primary" id="bDone">${p.done ? "↩️ 改回未完成" : "✅ 標記完成"}</button>
+      <button class="btn" id="bReel">▶️ 看 Reels</button>
+      <button class="btn danger" id="bDel">🗑</button>
+    </div>`;
+  document.getElementById("bDone").onclick = async () => { p.done = !p.done; haptic(); await savePin(p); openPin(id, false); toast(p.done ? "已完成 ✅" : "改回未完成"); };
+  document.getElementById("bReel").onclick = () => { if (tg) tg.openLink(p.u); else window.open(p.u, "_blank"); };
+  document.getElementById("bDel").onclick = () => {
+    const go = async () => { await store.del("pin_" + id); markers[id] && markers[id].remove(); delete pins[id]; delete markers[id]; closeSheet(); refreshCount(); toast("已刪除"); };
+    if (tg && tg.showConfirm) tg.showConfirm("刪除這個地點？", ok => ok && go()); else if (confirm("刪除這個地點？")) go();
+  };
+  sheet.classList.add("open"); sheet.scrollTop = 0;
+}
+
+function openList() {
+  const all = Object.values(pins).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const shown = all.filter(p => listFilter === "all" || (listFilter === "todo" ? !p.done : p.done));
+  body.innerHTML = `
+    <div class="tabs">
+      <button class="chip ${listFilter === "todo" ? "on" : ""}" data-f="todo">未完成 ${all.filter(p => !p.done).length}</button>
+      <button class="chip ${listFilter === "done" ? "on" : ""}" data-f="done">已完成 ${all.filter(p => p.done).length}</button>
+      <button class="chip ${listFilter === "all" ? "on" : ""}" data-f="all">全部 ${all.length}</button>
+    </div>
+    ${shown.length ? shown.map(p => `
+      <div class="list-item" data-id="${esc(p.i)}">
+        <span class="dot ${p.done ? "done" : ""}"></span>
+        <div class="li-text"><div class="li-title">${esc(p.n)}</div><div class="li-sub">${esc(p.ln || "")}${p.a ? " · " + esc(p.a) : ""}</div></div>
+        <span>›</span>
+      </div>`).join("") : `<div class="empty">${all.length ? "這裡沒有項目" : "還沒有地點。把 IG Reels 轉傳給 bot 就會出現在這裡。"}</div>`}`;
+  body.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { listFilter = b.dataset.f; openList(); });
+  body.querySelectorAll(".list-item").forEach(el => el.onclick = () => openPin(el.dataset.id));
+  sheet.classList.add("open"); sheet.scrollTop = 0;
+}
+document.getElementById("btnList").onclick = () => sheet.classList.contains("open") && !selected ? closeSheet() : openList();
+
+/* ---------- boot ---------- */
+(async () => {
+  const keys = (await store.keys()).filter(k => k.startsWith("pin_"));
+  const vals = await store.getMany(keys);
+  for (const k of keys) { try { const p = JSON.parse(vals[k]); if (p && p.i) { pins[p.i] = p; drawPin(p); } } catch {} }
+
+  const q = new URLSearchParams(location.search);
+  let focus = q.get("focus");
+  const add = q.get("add");
+  if (add) {
+    try {
+      const p = decodeAdd(add);
+      const old = pins[p.i];
+      p.done = old ? !!old.done : false;
+      p.ts = old?.ts || Date.now();
+      await savePin(p);
+      focus = p.i;
+      if (!old) toast("已加入地圖 📍");
+    } catch (e) { toast("連結資料讀不到"); }
+  }
+  refreshCount();
+  if (focus && pins[focus]) openPin(focus);
+  else if (Object.keys(pins).length) {
+    const pts = Object.values(pins).filter(p => typeof p.x === "number").map(p => [-p.y, p.x]);
+    if (pts.length) map.fitBounds(pts, { padding: [60, 60], maxZoom: 5 });
+  }
+})();
+</script>
+</body>
+</html>
