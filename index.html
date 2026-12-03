@@ -65,6 +65,9 @@
     background: var(--todo); border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
   .pin.done { background: var(--done); }
   .pin.sel { outline: 4px solid rgba(255,79,139,.45); }
+  .home { width: 100%; height: 100%; display: grid; place-items: center; font-size: 15px; border-radius: 50%;
+    background: rgba(255,255,255,.92); box-shadow: 0 2px 8px rgba(0,0,0,.45); }
+  .home.main { font-size: 20px; background: #ffd166; outline: 3px solid rgba(255,209,102,.45); }
   .credit { position: fixed; right: 6px; bottom: 4px; z-index: 999; font-size: 10px; color: #c9d1de; opacity: .8; }
   .credit a { color: inherit; }
   .toast { position: fixed; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 1002;
@@ -76,6 +79,7 @@
 
 <div class="topbar">
   <button class="chip" id="btnList">📍 清單 <span id="count"></span></button>
+  <button class="chip" id="btnHome">🏠 家</button>
   <span class="spacer"></span>
   <button class="chip" id="btnTiles">🌙 夜間</button>
 </div>
@@ -123,6 +127,36 @@ document.getElementById("btnTiles").onclick = () => {
   document.getElementById("btnTiles").textContent = tileMode === "night" ? "🌙 夜間" : "☀️ 日間";
 };
 
+/* ---------- fixed reference pins: story safehouses (Open GTA 6 Map data) ---------- */
+const HOMES = [
+  { id: "safehouse-001", n: "Jason's House", a: "Key Lento", x: 438.4, y: 684.9, ch: "第 1 章", main: true, sh: "screenshots/safehouse-001.jpg" },
+  { id: "safehouse-003", n: "Starlet Motel", a: "Port Gellhorn", x: 344.7, y: 403.8, ch: "第 2 章", sh: "screenshots/safehouse-003.jpg" },
+  { id: "safehouse-002", n: "Bayside Apartments, 201", a: "Vice City", x: 497.2, y: 473.9, ch: "Welcome to Vice City 起", sh: "screenshots/safehouse-002.jpg" },
+  { id: "safehouse-005", n: "Y Hotel, Room 701", a: "Vice Beach", x: 574.5, y: 462.5, ch: "第 4 章", sh: "" },
+  { id: "safehouse-006", n: "Pegassi Residences", a: "Vice City", x: 511.4, y: 541.1, ch: "第 5 章", sh: "screenshots/gta6-safehouse-006.webp" },
+];
+// Fly so the point sits in the upper third of the screen, above the bottom card.
+function focusAt(x, y) {
+  const z = Math.max(map.getZoom(), 5);
+  const pt = map.project([-y, x], z).add([0, window.innerHeight * 0.22]);
+  map.flyTo(map.unproject(pt, z), z, { duration: .6 });
+}
+function homeIcon(h) {
+  return L.divIcon({ className: "", iconSize: h.main ? [34, 34] : [26, 26], iconAnchor: h.main ? [17, 17] : [13, 13],
+    html: `<div class="home ${h.main ? "main" : ""}">🏠</div>` });
+}
+function openHome(h) {
+  selected = null;
+  focusAt(h.x, h.y);
+  body.innerHTML = `
+    <h2>🏠 ${esc(h.n)}</h2>
+    <div class="meta">安全屋 · ${esc(h.a)} · ${esc(h.ch)}</div>
+    ${h.sh ? `<img class="shot" loading="lazy" src="${BASE}/${esc(h.sh)}" alt="">` : ""}
+    <div class="row"><button class="btn" id="bHomeAll">📍 看我的地點清單</button></div>`;
+  document.getElementById("bHomeAll").onclick = openList;
+  sheet.classList.add("open"); sheet.scrollTop = 0;
+}
+
 /* ---------- pins ---------- */
 let pins = {};       // id -> pin
 let markers = {};    // id -> L.marker
@@ -163,7 +197,7 @@ function openPin(id, fly = true) {
   const prev = selected; selected = id;
   if (prev && pins[prev]) drawPin(pins[prev]);
   drawPin(p);
-  if (fly && typeof p.x === "number") map.flyTo([-p.y + 6, p.x], Math.max(map.getZoom(), 5), { duration: .6 });
+  if (fly && typeof p.x === "number") focusAt(p.x, p.y);
   const conf = { high: "高", medium: "中", low: "低" }[p.c] || "";
   body.innerHTML = `
     <h2>${esc(p.n || "未命名")}${conf ? `<span class="badge b-${esc(p.c)}">信心 ${conf}</span>` : ""}</h2>
@@ -207,6 +241,9 @@ function openList() {
 document.getElementById("btnList").onclick = () => sheet.classList.contains("open") && !selected ? closeSheet() : openList();
 
 /* ---------- boot ---------- */
+for (const h of HOMES) L.marker([-h.y, h.x], { icon: homeIcon(h), zIndexOffset: -500 }).addTo(map).on("click", () => openHome(h));
+document.getElementById("btnHome").onclick = () => openHome(HOMES[0]);
+
 (async () => {
   const keys = (await store.keys()).filter(k => k.startsWith("pin_"));
   const vals = await store.getMany(keys);
